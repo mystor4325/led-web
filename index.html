@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="hr"><head><meta charset="utf-8"><title>Arthas LED</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{color-scheme:dark;--bg:#0b0f16;--ink:#e4eef7;--dim:#9db0c2;--ice:#59b8ff;--line:#2b3a4b}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 system-ui,sans-serif}
+main{max-width:760px;margin:auto;padding:20px 16px 60px}
+h1{font-size:34px;line-height:1.1;margin:0 0 4px}h2{font-size:21px;margin:34px 0 10px}
+p{margin:0 0 12px}.dim{color:var(--dim)}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:12px}
+button,select,input[type=text]{font:inherit;color:var(--ink);background:#162130;border:1px solid var(--line);border-radius:4px;min-height:44px;padding:8px 16px}
+button{cursor:pointer}button:disabled{opacity:.4;cursor:default}
+.main{background:var(--ice);border-color:var(--ice);color:#06111c;font-weight:600}
+:focus-visible{outline:2px solid var(--ice);outline-offset:2px}
+input[type=range]{flex:1 1 200px;height:44px;accent-color:var(--ice)}
+input[type=color]{width:70px;height:44px;padding:2px;background:#162130;border:1px solid var(--line)}
+#glow{height:120px;border-radius:4px;border:1px solid var(--line);margin:16px 0;background:#000}
+#status{font-weight:600}
+#log{background:#0f1620;padding:12px;height:180px;overflow:auto;font:13px/1.5 ui-monospace,monospace;white-space:pre-wrap;margin:0}
+#cues button{padding:6px 12px}
+</style></head><body><main>
+<h1>Arthas LED</h1>
+<p id="status" role="status">Nije spojeno</p>
+<div class="row"><button id="connect" class="main">Poveži traku</button><button id="all">Prikaži sve uređaje</button><button id="disc" disabled>Odspoji</button></div>
+<p class="dim">Prvo potpuno zatvori aplikaciju LotusLantern, i na mobitelu. Traka obično prima samo jednu vezu.</p>
+<div id="glow" role="img" aria-label="Boja koja se šalje traci"></div>
+
+<h2>1. Proba</h2>
+<div class="row"><button data-on="1">Upali</button><button data-on="0">Ugasi</button><button data-c="255,0,0">Crvena</button><button data-c="0,255,0">Zelena</button><button data-c="0,0,255">Plava</button><button data-c="255,255,255">Bijela</button></div>
+<div class="row"><label for="pick">Boja</label><input type="color" id="pick" value="#59b8ff"><label for="bri">Jačina</label><input type="range" id="bri" min="0" max="100" value="100"><span id="briv">100 %</span></div>
+<div class="row"><label for="order">Ako su boje zamijenjene</label><select id="order"><option>RGB</option><option>RBG</option><option>GRB</option><option>GBR</option><option>BRG</option><option>BGR</option></select></div>
+<div class="row"><button id="fade">Sporo pojačavanje, 10 s</button></div>
+
+<h2>2. Light show</h2>
+<p class="dim">Pojednostavljena verzija tvog showa za snimku od 3:12. Pjesma ostaje na tvom uređaju.</p>
+<div class="row"><label for="song">Pjesma</label><input type="file" id="song" accept="audio/*,.mp3"></div>
+<div class="row"><button id="play" class="main">Pusti</button><button id="stop">Zaustavi</button><span id="tm">0:00 / 3:12</span></div>
+<div class="row" id="cues"></div>
+<div class="row"><label for="off">Pomak svjetla</label><input type="range" id="off" min="-500" max="500" step="10" value="0"><span id="offv">0 ms</span></div>
+
+<h2>3. Sirove naredbe</h2>
+<div class="row"><input type="text" id="hex" aria-label="Naredba u hex zapisu" value="7e 07 05 03 ff 00 00 10 ef" style="flex:1 1 260px"><button id="send">Pošalji</button></div>
+<div class="row"><button id="copy">Kopiraj zapis</button></div>
+<pre id="log" aria-label="Zapis"></pre>
+</main>
+<script>{
+const $=i=>document.getElementById(i);
+const SERVICE=0xfff0,CHAR=0xfff3,END=192.5;
+// [sekunda, jačina 0-100, udio bijele 0-100]
+const KEYS=[[0,3,0],[3,6,0],[6,8,0],[12,7,0],[18,8,0],[25,7,0],[28,11,0],[31,7,0],[36,7,0],[39.6,5,0],[41,40,20],[42.4,69,41],[45.5,42,18],[48,28,10],[50.5,46,22],[52.8,60,36],[55.5,30,8],[56.5,24,4],[57.3,1,1],[57.35,88,48],[60,86,56],[63.3,36,12],[67.3,69,47],[70,62,38],[73,40,18],[85,45,19],[94.5,37,15],[97.5,74,40],[99,64,38],[101.4,76,43],[104.3,40,26],[107.22,60,20],[107.27,99,36],[110,55,20],[115,35,9],[130,33,5],[140.5,33,6],[143.9,84,73],[149.5,86,76],[152.5,40,28],[158,42,27],[165,48,31],[169,57,29],[171.8,20,6],[177,33,6],[180.2,85,77],[182.6,55,35],[186,20,14],[189,6,5],[192,0,0]];
+const CUES=[[0,'Uvod'],[39.8,'Vokal'],[57.35,'Solo'],[66.1,'Visoki ton'],[94.5,'Zbor'],[107.27,'Udarac'],[143.7,'Vrhunac'],[170,'Zatišje'],[179.5,'Zadnji val']];
+let dev=null,ch=null,pending=null,busy=false,color=[89,184,255],bri=1,job=null,t=0,last=0,hasSong=false,lastKey='';
+const audio=new Audio();
+const hex=b=>[...b].map(x=>x.toString(16).padStart(2,'0')).join(' ');
+function log(s){const l=$('log');l.textContent+=new Date().toLocaleTimeString('hr')+'  '+s+'\n';l.scrollTop=l.scrollHeight;}
+function status(s){$('status').textContent=s;}
+const queue=[];
+// Naredbe idu redom; za boju se čuva samo zadnja, da se traka ne zaguši.
+async function pump(){
+  if(busy||!ch)return;busy=true;
+  while(ch&&(queue.length||pending)){
+    let b;if(queue.length)b=queue.shift();else{b=pending;pending=null;}
+    try{const d=new Uint8Array(b);
+      if(ch.properties.writeWithoutResponse)await ch.writeValueWithoutResponse(d);else await ch.writeValueWithResponse(d);
+    }catch(e){log('Greška pri slanju: '+e.message);if(!dev?.gatt.connected)break;}
+    await new Promise(r=>setTimeout(r,35));
+  }
+  busy=false;
+}
+function cmd(b,quiet){if(!ch){if(!quiet)status('Prvo poveži traku');return;}if(!quiet)log('→ '+hex(b));queue.push(b);pump();}
+function paint(rgb,quiet){
+  const v=rgb.map(x=>Math.max(0,Math.min(255,Math.round(x))));
+  $('glow').style.background=`rgb(${v})`;
+  const m={R:v[0],G:v[1],B:v[2]},o=[...$('order').value].map(k=>m[k]),b=[0x7e,7,5,3,...o,0x10,0xef],k=hex(b);
+  if(!ch){lastKey='';return;}
+  if(quiet&&k===lastKey)return;lastKey=k;if(!quiet)log('→ '+k);
+  pending=b;pump();
+}
+const setColor=()=>paint(color.map(x=>x*bri));
+const power=on=>cmd(on?[0x7e,4,4,0xf0,0,1,0xff,0,0xef]:[0x7e,4,4,0,0,0,0xff,0,0xef]);
+async function connect(any){
+  if(!navigator.bluetooth){status('Ovaj preglednik nema Bluetooth za stranice. Na Androidu je otvori u Chromeu preko https adrese, a na iPhoneu u pregledniku Bluefy.');return;}
+  try{
+    const opt=any?{acceptAllDevices:true,optionalServices:[SERVICE]}:{filters:['ELK','MELK','LED','XSL'].map(namePrefix=>({namePrefix})),optionalServices:[SERVICE]};
+    dev=await navigator.bluetooth.requestDevice(opt);
+    dev.ongattserverdisconnected=()=>{ch=null;queue.length=0;pending=null;$('disc').disabled=true;status('Veza je prekinuta. Poveži ponovno.');log('Odspojeno');};
+    status('Spajam se na '+(dev.name||'uređaj')+'…');
+    const g=await dev.gatt.connect(),s=await g.getPrimaryService(SERVICE);
+    ch=await s.getCharacteristic(CHAR);busy=false;lastKey='';
+    status('Spojeno: '+(dev.name||'bez imena'));log('Spojeno: '+(dev.name||'bez imena'));$('disc').disabled=false;
+    power(true);
+  }catch(e){
+    if(dev?.gatt?.connected&&!ch)dev.gatt.disconnect();
+    status(e.name==='NotFoundError'&&!dev?.gatt?.connected?'Uređaj nije odabran ili nije pronađen':'Spajanje nije uspjelo: '+e.message);log(e.name+': '+e.message);
+  }
+}
+$('connect').onclick=()=>connect(false);$('all').onclick=()=>connect(true);$('disc').onclick=()=>dev?.gatt.disconnect();
+function halt(){clearInterval(job);job=null;audio.pause();$('play').textContent='Pusti';}
+document.querySelectorAll('[data-on]').forEach(b=>b.onclick=()=>{halt();power(b.dataset.on==='1');});
+document.querySelectorAll('[data-c]').forEach(b=>b.onclick=()=>{halt();color=b.dataset.c.split(',').map(Number);setColor();});
+$('pick').oninput=e=>{halt();const n=parseInt(e.target.value.slice(1),16);color=[n>>16,n>>8&255,n&255];setColor();};
+$('bri').oninput=e=>{halt();bri=e.target.value/100;$('briv').textContent=e.target.value+' %';setColor();};
+$('order').onchange=setColor;
+$('fade').onclick=()=>{halt();const s=performance.now();log('Sporo pojačavanje');job=setInterval(()=>{const p=Math.min(1,(performance.now()-s)/10000),l=p**2;paint([20*l,125*l,255*l],true);if(p>=1)halt();},50);};
+function at(s){
+  s=Math.max(0,Math.min(192,s));let i=0;while(i<KEYS.length-2&&KEYS[i+1][0]<=s)i++;
+  const a=KEYS[i],b=KEYS[i+1];let p=Math.min(1,(s-a[0])/(b[0]-a[0]));p=(1-Math.cos(p*Math.PI))/2;
+  return[(a[1]+(b[1]-a[1])*p)/100,(a[2]+(b[2]-a[2])*p)/100];
+}
+const mmss=s=>Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0');
+function frame(){
+  const n=performance.now();if(hasSong)t=audio.currentTime;else t+=(n-last)/1000;last=n;
+  $('tm').textContent=mmss(t)+' / 3:12';
+  const[l,w]=at(t+$('off').value/1000),v=l<=0?0:Math.max(.012,l**1.5);
+  paint([(20+190*w)*v,(125+110*w)*v,255*v],true);
+  if(t>=END||hasSong&&audio.ended){halt();t=0;if(hasSong)audio.currentTime=0;}
+}
+$('play').onclick=async()=>{
+  if($('play').textContent==='Pauza'){halt();return;}
+  halt();
+  if(hasSong)try{await audio.play();}catch(e){status('Ne mogu pustiti pjesmu. Probaj MP3.');return;}
+  last=performance.now();$('play').textContent='Pauza';job=setInterval(frame,50);
+};
+function seek(s){t=s;if(hasSong)audio.currentTime=s;$('tm').textContent=mmss(t)+' / 3:12';}
+$('stop').onclick=()=>{halt();seek(0);paint([0,0,0]);};
+$('song').onchange=e=>{const f=e.target.files[0];if(!f)return;halt();audio.src=URL.createObjectURL(f);hasSong=true;t=0;log('Učitano: '+f.name);};
+audio.onloadedmetadata=()=>{if(Math.abs(audio.duration-END)>1.5)status('Snimka traje '+mmss(audio.duration)+', a show je za 3:12. Vremena se neće poklopiti.');};
+CUES.forEach(([s,n])=>{const b=document.createElement('button');b.textContent=mmss(s)+' '+n;b.onclick=()=>seek(Math.max(0,s-1.5));$('cues').append(b);});
+$('off').oninput=e=>$('offv').textContent=e.target.value+' ms';
+$('send').onclick=()=>{const p=$('hex').value.trim().split(/[\s,]+/);if(!p.every(x=>/^[0-9a-f]{2}$/i.test(x))){status('Upiši parove hex znamenki, npr. 7e 07 05');return;}cmd(p.map(x=>parseInt(x,16)));};
+$('copy').onclick=async()=>{try{await navigator.clipboard.writeText($('log').textContent);status('Zapis je kopiran');}catch{status('Označi zapis i kopiraj ga ručno');}};
+}</script></body></html>
